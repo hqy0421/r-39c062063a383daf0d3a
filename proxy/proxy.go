@@ -131,6 +131,10 @@ func (p *Proxy) buildEndpoint(buildCtx *client.BuildContext, e *config.Endpoint,
 	if err != nil {
 		return nil, nil, err
 	}
+	limiter, err := prepareConcurrencyLimiter(e)
+	if err != nil {
+		return nil, nil, err
+	}
 	observer := p.observable.Observe(e)
 	markSuccessStat, markFailedStat, markBreakerStat := splitRetryMetricsHandler(observer)
 	retryBreaker := sre.NewBreaker(sre.WithSuccess(0.8), sre.WithRequest(10))
@@ -160,6 +164,23 @@ func (p *Proxy) buildEndpoint(buildCtx *client.BuildContext, e *config.Endpoint,
 		defer func() {
 			observer.HandleLatency(req, time.Since(startTime))
 		}()
+
+		if limiter != nil {
+			// Admit the request before doing any work; a rejected request
+			// must not dial upstream. The slot is held for the whole
+			// lifetime of the request: a stream keeps occupying it after
+			// the response headers were received and until the stream
+			// ends, and a short request keeps it across all retry
+			// attempts under the endpoint's original total timeout.
+			adm := limiter.acquire(e.Stream)
+			if adm == nil {
+				writeError(w, req, e, ErrConcurrencyLimitExceeded, observer)
+				return
+			}
+			// Released exactly once when the request ends, whether it was
+			// canceled, completed normally or disconnected abnormally.
+			defer adm.Release()
+		}
 
 		proxyStream := func() {
 			reqOpts.LastAttempt = true

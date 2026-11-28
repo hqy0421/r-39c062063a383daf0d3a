@@ -19,6 +19,8 @@ func writeError(w http.ResponseWriter, r *http.Request, e *config.Endpoint, err 
 		statusCode = 499
 	case errors.Is(err, context.DeadlineExceeded):
 		statusCode = 504
+	case errors.Is(err, ErrConcurrencyLimitExceeded):
+		statusCode = http.StatusServiceUnavailable
 	default:
 		log.Errorf("Failed to handle request: %s: %+v", r.URL.String(), err)
 		statusCode = 502
